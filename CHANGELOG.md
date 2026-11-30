@@ -22,6 +22,20 @@ out in a minor version bump and are called out here with what to change.
   local file), and opens it. `AshCell.Lease.claim/4` reports which happened as
   `renewed?`.
 
+### Fixed
+
+- **`AshCell.Plug.OwnerRouting` claims an unclaimed cell, as its docs said.** It
+  used to pass the request through without a lease, so writes landed in a local
+  file that never shipped and that the next claim restored over. It now claims a
+  cell that is unclaimed, expired, or recorded for this node, and serves a cell
+  this node already holds without asking the store.
+- **`OwnerRouting` no longer routes to a lease nobody holds.** `Lease.holder/2`
+  answers `{:ok, nil}` or `{:ok, :expired}` for a free cell, and the plug sent
+  those to the transport as an owner, so Fly got `fly-replay: instance=`.
+- **`OwnerRouting` with `transport: :none` answers 503 for another node's cell.**
+  It used to serve it locally without the lease. A store that cannot be read, or
+  a claim that fails, is also a 503 with `retry-after`.
+
 ### Changed
 
 - **`AshCell.Manager.migrate_all/2` migrates a resident cell in place.** It used

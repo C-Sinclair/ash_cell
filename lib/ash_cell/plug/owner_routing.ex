@@ -20,10 +20,11 @@ if Code.ensure_loaded?(Plug) do
 
       * **Fly.io** — respond with `fly-replay`, and the platform re-issues the
         request against the named instance. No proxying, no extra hop.
-      * **Anything else** — a `redirect_to` callback, or none at all, in which case
-        the request is served locally and the local node takes the lease. That is
-        correct for single-node deployments and for development, which is why it is
-        the default rather than an error.
+      * **A redirect** — a `{:redirect, fun}` callback builds the `location` for a 307.
+      * **None** — `transport: :none`, for single-node deployments and development.
+        There is no other node to send a request to, so a cell another node holds is
+        answered with 503 and `retry-after` until that node releases it, which on a
+        rolling deploy is the old container draining.
 
     ## Usage
 
@@ -31,12 +32,24 @@ if Code.ensure_loaded?(Plug) do
           tenant: &MyAppWeb.Tenancy.from_conn/1,
           store: {MyApp.ObjectStore, :config, []}
 
+    ## What it does with each lease
+
+      * **Held by this node, as the manager records it** — served, without asking the
+        store. `AshCell.LeaseRenewer` keeps that lease current and fences the cell if
+        it is lost.
+      * **Unclaimed or expired, or naming this node after a restart or a close** —
+        `AshCell.claim/2` takes or renews it here, then the request is served. A
+        claim that loses a race to another node routes to the winner.
+      * **Held by another node** — routed there by the transport.
+      * **The store cannot be read, or the claim fails** — 503. Serving without a
+        lease would write into a local file that never ships and that the next claim
+        restores over.
+
     ## What it deliberately does not do
 
     It does not *wait* for ownership to settle. If the lease is unclaimed, this node
     takes it and serves. Blocking a user's request on a distributed handover is
-    slower than the handover is worth, and the lease is an optimisation rather than
-    a correctness boundary — a race here costs a redundant rehydrate, not data.
+    slower than the handover is worth.
     """
     @behaviour Plug
 
@@ -49,12 +62,35 @@ if Code.ensure_loaded?(Plug) do
     def call(conn, opts) do
       with {:ok, tenant} <- fetch_tenant(conn, opts),
            cell_key = AshCell.CellKey.resolve(tenant),
-           store when not is_nil(store) <- resolve_store(opts, cell_key),
-           {:ok, owner} <- AshCell.Lease.holder(store, cell_key),
-           false <- owner == local_owner(opts) do
-        route_elsewhere(conn, owner, opts)
+           store when not is_nil(store) <- resolve_store(opts, cell_key) do
+        if held_here?(cell_key),
+          do: conn,
+          else: settle(conn, tenant, store, cell_key, opts)
       else
         _ -> conn
+      end
+    end
+
+    defp settle(conn, tenant, store, cell_key, opts) do
+      local = local_owner(opts)
+
+      case AshCell.Lease.holder(store, cell_key) do
+        {:ok, owner} when owner in [nil, :expired, local] -> claim(conn, tenant, local, opts)
+        {:ok, owner} -> route_elsewhere(conn, owner, opts)
+        {:error, reason} -> unavailable(conn, cell_key, {:store, reason})
+      end
+    end
+
+    defp claim(conn, tenant, local, opts) do
+      case AshCell.claim(tenant) do
+        {:ok, _lease} ->
+          conn
+
+        {:error, {:held_by, owner}} when owner != local ->
+          route_elsewhere(conn, owner, opts)
+
+        {:error, reason} ->
+          unavailable(conn, AshCell.CellKey.resolve(tenant), {:claim, reason})
       end
     end
 
@@ -74,7 +110,25 @@ if Code.ensure_loaded?(Plug) do
 
         :none ->
           conn
+          |> Plug.Conn.put_resp_header("retry-after", "1")
+          |> Plug.Conn.send_resp(503, "")
+          |> Plug.Conn.halt()
       end
+    end
+
+    defp unavailable(conn, cell_key, reason) do
+      Logger.warning("cell #{inspect(cell_key)} not served: #{inspect(reason)}")
+
+      conn
+      |> Plug.Conn.put_resp_header("retry-after", "1")
+      |> Plug.Conn.send_resp(503, "")
+      |> Plug.Conn.halt()
+    end
+
+    defp held_here?(cell_key) do
+      AshCell.Manager.lease(cell_key) != nil
+    catch
+      :exit, _ -> false
     end
 
     defp fetch_tenant(conn, opts) do
@@ -106,6 +160,15 @@ if Code.ensure_loaded?(Plug) do
       :exit, _ -> nil
     end
 
-    defp local_owner(opts), do: Keyword.get(opts, :owner, to_string(node()))
+    # The claim writes the manager's owner into the lease, so that is the default.
+    defp local_owner(opts) do
+      Keyword.get_lazy(opts, :owner, fn ->
+        try do
+          AshCell.Manager.owner()
+        catch
+          :exit, _ -> to_string(node())
+        end
+      end)
+    end
   end
 end
