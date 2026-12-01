@@ -12,6 +12,8 @@ out in a minor version bump and are called out here with what to change.
 
 ### Added
 
+- **`:req_options` on `AshCell.ObjectStore.new/1`.** Extra options for every
+  `Req` request the store makes, such as timeouts, retries or plugins.
 - **`AshCell.claim_unless_held/1`.** Claims a cell unless this node already holds
   its lease. Concurrent callers on one node wait for one claim.
 - **`AshCell.upgrade/1` and `AshCell.reload_migrations/0`.** A running node picks
@@ -26,6 +28,12 @@ out in a minor version bump and are called out here with what to change.
 
 ### Fixed
 
+- **A lease takeover no longer needs an atomic `If-Match`.** On Neon Object
+  Storage, concurrent `If-Match` writes from one ETag can all succeed, so two
+  nodes taking an expired or released lease could both be granted it.
+  `AshCell.Lease.claim/4` now reserves the generation first by creating
+  `cells/<cell>/generations/<n>` with `If-None-Match`, and a renewal checks that no
+  later generation's marker exists. See ADR-36.
 - **An Ash write claims its cell's lease first.** In a fleet with a `store:`, a
   write through `AshCell.Binder` to a cell this node held no lease for landed in a
   local file. The replicator never shipped it, and the next claim restored the

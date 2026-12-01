@@ -2,9 +2,13 @@ defmodule AshCell.Lease do
   @moduledoc """
   Single-writer ownership of a cell, coordinated entirely by the bucket.
 
-  A lease is one object per cell, claimed with a conditional write. Two nodes
-  can race and exactly one wins, with no membership protocol, no failure detector,
-  no quorum, and no need for the nodes to know that the other exists.
+  A lease is one object per cell. Taking it from nobody, or from an expired or
+  released owner, first creates that tenure's generation marker with
+  `If-None-Match`, so two nodes can race and exactly one wins, with no membership
+  protocol, no failure detector, no quorum, and no need for the nodes to know that
+  the other exists. A renewal checks afterwards that no later generation's marker
+  exists. Neither step relies on `If-Match` being atomic, which some stores that
+  accept the header do not provide.
 
   Two other objects sit beside it. The **generation counter** outlives the lease,
   because a lease can be deleted (`release/2` used to, and `AshCell.Branch` still
@@ -93,6 +97,19 @@ defmodule AshCell.Lease do
     do: "cells/#{AshCell.CellKey.encode(cell_key)}/generation"
 
   @doc """
+  Where the marker for `generation` of `cell_key` lives.
+
+  Created once, with `If-None-Match`, by the node that takes that generation. The
+  marker decides a takeover race, and a later generation's marker tells an earlier
+  owner that it has been displaced.
+  """
+  def marker_key(cell_key, generation),
+    do: marker_prefix(cell_key) <> String.pad_leading(Integer.to_string(generation), 9, "0")
+
+  @doc "The prefix every generation marker of `cell_key` is under."
+  def marker_prefix(cell_key), do: "cells/#{AshCell.CellKey.encode(cell_key)}/generations/"
+
+  @doc """
   Attempts to take ownership of `cell_key`.
 
   Returns `{:ok, lease}` if this owner now holds it, or `{:error, {:held_by, owner}}`
@@ -112,7 +129,7 @@ defmodule AshCell.Lease do
     |> case do
       {:error, :not_found} ->
         # Nobody holds it. If-None-Match means only one racer can create it.
-        take(store, cell_key, owner, now + ttl, if_none_match: true, ttl_ms: ttl)
+        take(store, cell_key, owner, now + ttl, 0, if_none_match: true, ttl_ms: ttl)
 
       {:ok, %{body: body, etag: etag} = object} ->
         held = Jason.decode!(body)
@@ -122,27 +139,35 @@ defmodule AshCell.Lease do
             # A renewal keeps its generation. Its txid comes from the store, because
             # shipping never rewrites the lease body: the body's txid is the one from
             # the original claim, and adopting it reuses txids this owner already
-            # wrote. Reading the mark here does not undo the fence (ADR-08), since the
-            # If-Match below fails if anybody else has held the lease since.
+            # wrote. Reading the mark here does not undo the fence (ADR-08), since
+            # the write fails, or the marker check after it does, if anybody else
+            # has held the lease since.
             with {:ok, txid} <- AshCell.Replicator.latest_txid(store, cell_key),
                  {:ok, lease} <-
                    write(store, cell_key, owner, now + ttl, held["generation"], txid,
                      if_match: etag,
                      ttl_ms: ttl
-                   ) do
+                   ),
+                 :ok <- still_latest(store, lease) do
               {:ok, %{lease | renewed?: true}}
             end
 
-          # Released (ADR-32). Taken with If-Match, as an expired lease is.
+          # Released (ADR-32). Taken as an expired lease is.
           is_nil(held["owner"]) ->
-            take(store, cell_key, owner, now + ttl, if_match: etag, ttl_ms: ttl)
+            take(store, cell_key, owner, now + ttl, held["generation"] || 0,
+              if_match: etag,
+              ttl_ms: ttl
+            )
 
           live?(held, object, now) ->
             {:error, {:held_by, held["owner"]}}
 
           true ->
-            # Expired. If-Match means only one racer can take it over.
-            take(store, cell_key, owner, now + ttl, if_match: etag, ttl_ms: ttl)
+            # Expired. The generation marker means only one racer can take it over.
+            take(store, cell_key, owner, now + ttl, held["generation"] || 0,
+              if_match: etag,
+              ttl_ms: ttl
+            )
         end
 
       {:error, reason} ->
@@ -150,47 +175,126 @@ defmodule AshCell.Lease do
     end
   end
 
-  # Taking a cell from somebody else -- or from nobody -- means allocating a fresh
+  # Taking a cell from somebody else -- or from nobody -- means reserving a fresh
   # generation and learning where the durability log has got to.
   #
-  # Both reads happen before the conditional lease write, so two racers may read
-  # the same values; only the winner's are ever used, and the winner is decided by
-  # the conditional write. The counter is bumped after winning.
-  defp take(store, cell_key, owner, expires_at, opts) do
-    # Both reads must succeed before the lease is written. A claim that cannot
-    # learn where the durability log has got to must not be granted: the alternative
-    # is a new owner that starts reclaiming txids its predecessors already used.
-    with {:ok, generation} <- next_generation(store, cell_key),
-         {:ok, txid} <- AshCell.Replicator.latest_txid(store, cell_key),
-         {:ok, lease} <- write(store, cell_key, owner, expires_at, generation, txid, opts) do
+  # The generation marker decides the race, with If-None-Match, which a store
+  # enforces atomically even where If-Match is a check followed by a separate write.
+  # A racer that loses the marker has lost the cell. The lease write that follows
+  # still carries its condition, and a winner whose lease write is refused gives
+  # its generation back. The counter is bumped after winning.
+  defp take(store, cell_key, owner, expires_at, held_generation, opts) do
+    ttl = Keyword.fetch!(opts, :ttl_ms)
+
+    # The txid read must succeed before the lease is written. A claim that cannot
+    # learn where the durability log has got to must not be granted: the
+    # alternative is a new owner that starts reclaiming txids its predecessors
+    # already used.
+    with {:ok, counter} <- read_counter(store, cell_key),
+         {:ok, generation} <-
+           reserve(store, cell_key, owner, max(counter, held_generation) + 1, ttl, 3),
+         {:ok, txid} <-
+           AshCell.Replicator.latest_txid(store, cell_key)
+           |> or_unreserve(store, cell_key, generation),
+         {:ok, lease} <-
+           write(store, cell_key, owner, expires_at, generation, txid, opts)
+           |> or_unreserve(store, cell_key, generation) do
       AshCell.ObjectStore.put(store, generation_key(cell_key), Integer.to_string(generation))
       {:ok, lease}
     end
   end
 
-  # Allocated from a counter that outlives the lease, so it is monotonic across
-  # ownership changes even when nobody wrote in between.
-  defp next_generation(store, cell_key) do
+  # A counter that outlives the lease, so generations are monotonic across
+  # ownership changes even when nobody wrote in between. It is a hint: the marker is
+  # what a generation is reserved by, and `reserve/6` moves past a stale counter.
+  defp read_counter(store, cell_key) do
     case AshCell.ObjectStore.get(store, generation_key(cell_key)) do
-      {:ok, body, _etag} -> {:ok, String.to_integer(String.trim(body)) + 1}
+      {:ok, body, _etag} -> {:ok, String.to_integer(String.trim(body))}
       # No counter yet is the first claim, not a failure.
-      {:error, :not_found} -> {:ok, 1}
+      {:error, :not_found} -> {:ok, 0}
       # Anything else must not be read as "start again at 1", which would hand a
       # generation back out and unfence whoever still holds it.
       other -> other
     end
   end
 
-  @doc "Extends a lease this owner already holds. Fails if it was taken."
+  # A marker this owner already holds is a retry of its own claim. A marker older
+  # than its TTL was left by a node that reserved the generation and never finished
+  # the claim, so the next generation is tried. A live marker of another owner is a
+  # racer that won.
+  defp reserve(_store, _cell_key, _owner, _generation, _ttl, 0),
+    do: {:error, :generation_contended}
+
+  defp reserve(store, cell_key, owner, generation, ttl, attempts) do
+    marker = Jason.encode!(%{owner: owner, ttl_ms: ttl})
+
+    case AshCell.ObjectStore.put(store, marker_key(cell_key, generation), marker,
+           if_none_match: true
+         ) do
+      {:ok, _etag} ->
+        {:ok, generation}
+
+      {:error, :precondition_failed} ->
+        case AshCell.ObjectStore.get_object(store, marker_key(cell_key, generation)) do
+          {:ok, %{body: body} = object} ->
+            held = Jason.decode!(body)
+
+            cond do
+              held["owner"] == owner -> {:ok, generation}
+              live?(held, object, nil) -> {:error, {:held_by, held["owner"]}}
+              true -> reserve(store, cell_key, owner, generation + 1, ttl, attempts - 1)
+            end
+
+          {:error, :not_found} ->
+            reserve(store, cell_key, owner, generation, ttl, attempts - 1)
+
+          other ->
+            other
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp or_unreserve({:ok, _} = ok, _store, _cell_key, _generation), do: ok
+
+  defp or_unreserve(error, store, cell_key, generation) do
+    AshCell.ObjectStore.delete(store, marker_key(cell_key, generation))
+    error
+  end
+
+  # A later generation's marker means another node has taken the cell, even when
+  # the store let this owner's conditional write through.
+  defp still_latest(store, %__MODULE__{} = lease) do
+    case AshCell.ObjectStore.get(store, marker_key(lease.cell_key, lease.generation + 1)) do
+      {:error, :not_found} ->
+        :ok
+
+      {:ok, body, _etag} ->
+        {:error, {:held_by, Jason.decode!(body)["owner"]}}
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
+  Extends a lease this owner already holds. Fails with `{:error, {:held_by, owner}}`
+  or `{:error, :precondition_failed}` if it was taken.
+  """
   def renew(store, %__MODULE__{} = lease, opts \\ []) do
     ttl = Keyword.get(opts, :ttl_ms, @default_ttl_ms)
     expires = now(opts) + ttl
 
-    store
-    |> write(lease.cell_key, lease.owner, expires, lease.generation, lease.txid,
-      if_match: lease.etag,
-      ttl_ms: ttl
-    )
+    with {:ok, renewed} <-
+           write(store, lease.cell_key, lease.owner, expires, lease.generation, lease.txid,
+             if_match: lease.etag,
+             ttl_ms: ttl
+           ),
+         :ok <- still_latest(store, renewed) do
+      {:ok, renewed}
+    end
   end
 
   # Measured on the store's clock: the lease's Last-Modified plus its TTL, against

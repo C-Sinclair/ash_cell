@@ -173,8 +173,9 @@ defmodule AshCell.Branch do
     {:ok, removed} = AshCell.Manager.delete(branch)
 
     with {:ok, keys} <-
-           AshCell.ObjectStore.list(store, AshCell.Replicator.snapshot_prefix(branch)) do
-      for key <- keys, do: AshCell.ObjectStore.delete(store, key)
+           AshCell.ObjectStore.list(store, AshCell.Replicator.snapshot_prefix(branch)),
+         {:ok, markers} <- AshCell.ObjectStore.list(store, AshCell.Lease.marker_prefix(branch)) do
+      for key <- keys ++ markers, do: AshCell.ObjectStore.delete(store, key)
       AshCell.ObjectStore.delete(store, AshCell.Lease.key(branch))
       AshCell.ObjectStore.delete(store, AshCell.Lease.generation_key(branch))
 

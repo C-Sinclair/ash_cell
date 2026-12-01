@@ -1,9 +1,14 @@
 # Check: does this object store honour the conditional writes AshCell's leases rest on?
 #
-# AshCell.Lease takes a lease with `If-None-Match: *` and renews it with `If-Match`. A
-# store that accepts either write when it should refuse it lets two nodes both believe
-# they own a cell. Some stores document the headers and ignore them, or honour them only
-# on some buckets, so this asks the store itself rather than its docs.
+# AshCell.Lease reserves each generation with `If-None-Match: *`, and renews and
+# releases a lease with `If-Match`. A store that accepts a create it should refuse lets
+# two nodes both believe they own a cell. Some stores document the headers and ignore
+# them, or honour them only on some buckets, so this asks the store itself rather than
+# its docs.
+#
+# The last check, concurrent If-Match swaps, is reported as a note. AshCell does not
+# rely on If-Match being atomic: a takeover is decided by the generation marker, and a
+# renewal checks for a later generation afterwards. Neon Object Storage fails it.
 #
 #     ASHCELL_S3_ENDPOINT=https://fsn1.your-objectstorage.com \
 #     ASHCELL_S3_REGION=fsn1 \
@@ -13,7 +18,7 @@
 #     mix run scripts/conditional_writes_check.exs
 #
 # Every key it writes is under `conditional-check/<run>/` and is deleted at the end.
-# Exits 1 if any check fails.
+# Exits 1 if any check other than the note fails.
 
 alias AshCell.ObjectStore
 
@@ -44,6 +49,13 @@ defmodule Check do
       {:fail, detail} ->
         IO.puts("FAIL  #{name}\n      #{detail}")
         false
+    end
+  end
+
+  def note(name, fun) do
+    case fun.() do
+      :ok -> IO.puts("pass  #{name}")
+      {:fail, detail} -> IO.puts("note  #{name}\n      #{detail}")
     end
   end
 
@@ -137,8 +149,12 @@ results = [
       end)
 
     Check.check_race(store, key.("race-create"), results)
-  end),
-  Check.run("#{racers} concurrent If-Match swaps from one ETag: exactly one wins", fn ->
+  end)
+]
+
+Check.note(
+  "#{racers} concurrent If-Match swaps from one ETag: exactly one wins (not relied on)",
+  fn ->
     {:ok, etag} = ObjectStore.put(store, key.("race-swap"), "start", if_none_match: true)
 
     results =
@@ -147,8 +163,8 @@ results = [
       end)
 
     Check.check_race(store, key.("race-swap"), results)
-  end)
-]
+  end
+)
 
 {:ok, keys} = ObjectStore.list(store, prefix)
 Enum.each(keys, &ObjectStore.delete(store, &1))

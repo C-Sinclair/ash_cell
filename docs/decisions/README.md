@@ -50,6 +50,7 @@ live in [`../design/`](../design), and reference these.
 | [33](ADR-33-renew-leases-from-one-process-per-fleet.md) | Renew leases from one process per fleet, and release through it | accepted |
 | [34](ADR-34-open-a-restored-cell-read-only.md) | Open a restored cell read-only, and refuse its writes in the binder | accepted |
 | [35](ADR-35-measure-lease-expiry-on-the-store-clock.md) | Measure lease expiry on the object store's clock, from `Last-Modified` plus the TTL against `Date` | corrects an earlier belief |
+| [36](ADR-36-reserve-each-generation-with-if-none-match.md) | Reserve each lease generation with `If-None-Match`, so a store without an atomic `If-Match` grants one taker | accepted |
 
 ## Performance, encryption, integration
 

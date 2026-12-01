@@ -8,10 +8,11 @@ defmodule AshCell.ObjectStore do
   register, which is the primitive you would otherwise need Raft, etcd, or
   ZooKeeper to get.
 
-  Works against anything S3-compatible. Tested here against MinIO.
+  Works against anything S3-compatible. Tested here against MinIO. `:req_options`
+  passes extra options to every `Req` request, such as timeouts or retries.
   """
 
-  defstruct [:endpoint, :bucket, :region, :access_key_id, :secret_access_key]
+  defstruct [:endpoint, :bucket, :region, :access_key_id, :secret_access_key, req_options: []]
 
   @type t :: %__MODULE__{}
 
@@ -21,7 +22,8 @@ defmodule AshCell.ObjectStore do
       bucket: Keyword.fetch!(opts, :bucket),
       region: Keyword.get(opts, :region, "us-east-1"),
       access_key_id: Keyword.fetch!(opts, :access_key_id),
-      secret_access_key: Keyword.fetch!(opts, :secret_access_key)
+      secret_access_key: Keyword.fetch!(opts, :secret_access_key),
+      req_options: Keyword.get(opts, :req_options, [])
     }
   end
 
@@ -202,9 +204,8 @@ defmodule AshCell.ObjectStore do
     # canonical request SigV4 signs. Interpolating them into the URL string
     # produces a valid-looking request that the server rejects with 403.
     Req.new(
-      method: :get,
-      url: "#{store.endpoint}/#{store.bucket}",
-      params: params
+      [method: :get, url: "#{store.endpoint}/#{store.bucket}", params: params] ++
+        store.req_options
     )
     |> sign(store)
     |> Req.request()
@@ -223,7 +224,7 @@ defmodule AshCell.ObjectStore do
   defp request(store, method, key, opts \\ []) do
     Req.new(
       [method: method, url: "#{store.endpoint}/#{store.bucket}/#{key}"] ++
-        Keyword.take(opts, [:body, :headers])
+        Keyword.take(opts, [:body, :headers]) ++ store.req_options
     )
     |> sign(store)
     |> Req.request()
