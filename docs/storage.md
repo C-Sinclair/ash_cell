@@ -12,6 +12,8 @@ A cell is one SQLite file on one node, owned by one process. Its data reaches du
 
 A node that claims a cell restores its newest snapshot with `AshCell.claim/2`, unless it already holds the lease and has the file on disk.
 
+In a fleet with a `store:`, only a cell whose lease the node holds ships, so a cell is claimed before anything writes to it. `AshCell.Binder` claims the lease before an Ash write, or before a read that opens the cell, and raises `AshCell.CellHeldElsewhereError` while another node holds it. A request, an Oban job and a remote shell all claim the same way. Raw Ecto inside `AshCell.with_tenant/2` does not go through the binder and does not claim.
+
 ## What each failure loses
 
 | Failure | Lost |

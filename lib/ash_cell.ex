@@ -473,9 +473,9 @@ defmodule AshCell do
   Takes ownership of a tenant's cell on this node and opens it.
 
   Claims the lease, restores the newest snapshot over whatever is on local disk,
-  records the lease with the manager, then activates the cell. Activating a cell
-  on its own does none of this, so a node that skips `claim/2` writes a private
-  local file that never ships.
+  records the lease with the manager, then activates the cell. An Ash statement
+  that writes to a cell, or opens it, calls this through `claim_unless_held/1`, so
+  calling it directly is for taking a cell ahead of its first request.
 
   A node whose lease the store still holds only renews it, and keeps its local
   file, which may have writes that have not shipped yet. It restores only if that
@@ -502,6 +502,30 @@ defmodule AshCell do
          {:ok, _cell} <- AshCell.Manager.ensure_started(cell_key) do
       {:ok, lease}
     end
+  end
+
+  @doc """
+  Claims `tenant`'s cell unless this node already holds its lease.
+
+  What a write does before it reaches a cell it has no lease for. Concurrent callers
+  on one node wait for one claim instead of each taking the lease and restoring over
+  the others' writes. Returns what `claim/2` returns, or `{:ok, lease}` for the lease
+  already held.
+  """
+  @spec claim_unless_held(term()) :: {:ok, %AshCell.Lease{}} | {:error, term()}
+  def claim_unless_held(tenant) do
+    cell_key = AshCell.CellKey.resolve(tenant)
+
+    :global.trans(
+      {{__MODULE__, :claim, cell_key}, self()},
+      fn ->
+        case AshCell.Manager.lease(cell_key) do
+          nil -> claim(tenant)
+          lease -> {:ok, lease}
+        end
+      end,
+      [node()]
+    )
   end
 
   # A cell left open read-only would keep refusing writes under the lease, since a

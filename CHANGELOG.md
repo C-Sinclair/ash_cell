@@ -12,6 +12,8 @@ out in a minor version bump and are called out here with what to change.
 
 ### Added
 
+- **`AshCell.claim_unless_held/1`.** Claims a cell unless this node already holds
+  its lease. Concurrent callers on one node wait for one claim.
 - **`AshCell.upgrade/1` and `AshCell.reload_migrations/0`.** A running node picks
   up new migration files with `reload_migrations/0`, and `upgrade/1` migrates
   every resident cell in place on its own connection, without closing it. A cell
@@ -24,6 +26,17 @@ out in a minor version bump and are called out here with what to change.
 
 ### Fixed
 
+- **An Ash write claims its cell's lease first.** In a fleet with a `store:`, a
+  write through `AshCell.Binder` to a cell this node held no lease for landed in a
+  local file. The replicator never shipped it, and the next claim restored the
+  newest snapshot over it. The binder now claims the lease with
+  `AshCell.claim_unless_held/1` before a write, and before a read that opens the
+  cell, so a read after a lost disk restores the newest snapshot. Oban jobs and
+  remote shells claim the same way a request does.
+- **A write to a cell another node holds raises `AshCell.CellHeldElsewhereError`.**
+  It used to write into the local file. While the node is sealed for a drain, a
+  write to a cell whose lease was released raises `AshCell.CellUnavailableError`
+  with `:draining`. Both errors answer 503 through `Plug.Exception`.
 - **`AshCell.Plug.OwnerRouting` claims an unclaimed cell, as its docs said.** It
   used to pass the request through without a lease, so writes landed in a local
   file that never shipped and that the next claim restored over. It now claims a

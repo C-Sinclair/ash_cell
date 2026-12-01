@@ -20,6 +20,7 @@ defmodule AshCell.Manager do
   require Logger
 
   @default_max_resident 256
+  @leased __MODULE__.Leased
 
   defstruct [
     :repo,
@@ -118,6 +119,19 @@ defmodule AshCell.Manager do
 
   @doc "The lease held for `cell_key`, if any."
   def lease(cell_key), do: GenServer.call(__MODULE__, {:lease, cell_key})
+
+  @doc """
+  Whether a write to `cell_key` may go ahead without a claim: this node holds its
+  lease, or the fleet does not replicate. Answered from ETS, not by the manager.
+  """
+  def write_cleared?(cell_key) do
+    :ets.member(@leased, {:lease, cell_key}) or :ets.lookup(@leased, :replicated?) == []
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc "Whether `cell_key` is set to open read-only on this node."
+  def read_only?(cell_key), do: GenServer.call(__MODULE__, {:read_only?, cell_key})
 
   @doc "The generation this node owns for `cell_key`, if any."
   def generation(cell_key) do
@@ -436,6 +450,10 @@ defmodule AshCell.Manager do
     }
 
     File.mkdir_p!(state.dir)
+
+    :ets.new(@leased, [:named_table, :protected, :set, read_concurrency: true])
+    if state.store, do: :ets.insert(@leased, {:replicated?})
+
     {:ok, state}
   end
 
@@ -503,8 +521,7 @@ defmodule AshCell.Manager do
     stop_cell(cell_key)
     AshCell.Registry.forget(cell_key)
 
-    {:reply, :ok,
-     %{state | lru: Map.delete(state.lru, cell_key), leases: Map.delete(state.leases, cell_key)}}
+    {:reply, :ok, %{drop_lease(state, cell_key) | lru: Map.delete(state.lru, cell_key)}}
   end
 
   def handle_call({:delete, cell_key}, _from, state) do
@@ -550,6 +567,7 @@ defmodule AshCell.Manager do
           lease
       end
 
+    :ets.insert(@leased, {{:lease, cell_key}})
     {:reply, :ok, %{state | leases: Map.put(state.leases, cell_key, lease)}}
   end
 
@@ -572,12 +590,15 @@ defmodule AshCell.Manager do
 
   def handle_call({:released, cell_key, etag}, _from, state) do
     case state.leases[cell_key] do
-      %{etag: ^etag} -> {:reply, :ok, %{state | leases: Map.delete(state.leases, cell_key)}}
+      %{etag: ^etag} -> {:reply, :ok, drop_lease(state, cell_key)}
       _ -> {:reply, :ok, state}
     end
   end
 
   def handle_call(:leases, _from, state), do: {:reply, state.leases, state}
+
+  def handle_call({:read_only?, cell_key}, _from, state),
+    do: {:reply, MapSet.member?(state.read_only, cell_key), state}
 
   def handle_call({:set_read_only, cell_key, read_only?}, _from, state) do
     was? = MapSet.member?(state.read_only, cell_key)
@@ -646,9 +667,8 @@ defmodule AshCell.Manager do
     # ship again -- collide again -- for as long as the process lived.
     {:reply, :ok,
      %{
-       state
-       | leases: Map.delete(state.leases, cell_key),
-         shipping: MapSet.delete(state.shipping, cell_key),
+       drop_lease(state, cell_key)
+       | shipping: MapSet.delete(state.shipping, cell_key),
          quarantined: Map.put(state.quarantined, cell_key, :fenced)
      }}
   end
@@ -672,6 +692,11 @@ defmodule AshCell.Manager do
       {:ok, pid} -> DynamicSupervisor.terminate_child(AshCell.CellSupervisor, pid)
       :error -> :ok
     end
+  end
+
+  defp drop_lease(state, cell_key) do
+    :ets.delete(@leased, {:lease, cell_key})
+    %{state | leases: Map.delete(state.leases, cell_key)}
   end
 
   defp quarantine(state, cell_key, reason) do

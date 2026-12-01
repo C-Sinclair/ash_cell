@@ -82,7 +82,7 @@ if Code.ensure_loaded?(Plug) do
     end
 
     defp claim(conn, tenant, local, opts) do
-      case AshCell.claim(tenant) do
+      case AshCell.claim_unless_held(tenant) do
         {:ok, _lease} ->
           conn
 

@@ -74,8 +74,10 @@ defmodule Vcs.SnapshotterTest do
     end
 
     test "a repository another node holds is left alone", %{repo_name: repo, store: store} do
-      # Somebody else got the lease first. This node must not snapshot under an epoch it does
-      # not own, even though the cell is resident and has changed.
+      # The push in setup claimed the lease here. Another node takes it once this one releases
+      # it, and this node must not snapshot under an epoch it no longer owns, even though the
+      # cell is resident and has changed.
+      :ok = AshCell.LeaseRenewer.release(repo, store)
       {:ok, _} = AshCell.Lease.claim(store, repo, "some-other-node", ttl_ms: 60_000)
 
       assert {:ok, taken} = Snapshotter.sweep()

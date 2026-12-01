@@ -54,11 +54,15 @@ defmodule AshCell.Binder do
   to a cell opened with `AshCell.open_read_only/2`.
 
   `context.type` is `:mutate` for a write or for opening a transaction, which opens
-  a write on the cell for `AshCell.ReadCache`.
+  a write on the cell for `AshCell.ReadCache`. In a fleet with a store, a write, or a
+  read that opens the cell, first claims the cell's lease with
+  `AshCell.claim_unless_held/1`, and raises `AshCell.CellHeldElsewhereError` while
+  another node holds it.
   """
   @spec tenant_repo(term(), %{type: :read | :mutate}) :: pid()
   def tenant_repo(tenant, %{type: type}) do
     cell_key = AshCell.CellKey.resolve(tenant)
+    unless AshCell.Manager.write_cleared?(cell_key), do: own!(tenant, cell_key, type)
 
     case AshCell.repo_for_cell(cell_key) do
       {:ok, repo_pid} ->
@@ -78,6 +82,41 @@ defmodule AshCell.Binder do
         # database-per-tenant layout does not fail, it succeeds against the wrong
         # database, and the data layer has no way to tell that it has happened.
         raise AshCell.CellUnavailableError, cell_key: cell_key, reason: reason
+    end
+  end
+
+  # A write lands only in a cell whose lease this node holds, because the replicator
+  # ships only those, and the next claim restores the newest snapshot over the file.
+  # A read that opens a cell claims it too, so it reads the newest snapshot rather
+  # than whatever an earlier tenure left on this disk. A read of a cell already
+  # open, as during a drain after its lease is released, is served as it is.
+  defp own!(tenant, cell_key, type) do
+    cond do
+      type == :read and AshCell.Registry.lookup(cell_key) != :error -> :ok
+      AshCell.Manager.read_only?(cell_key) -> :ok
+      is_nil(AshCell.Manager.store(cell_key)) -> :ok
+      AshCell.Manager.sealed?() -> refuse_while_sealed(cell_key, type)
+      true -> claim!(tenant, cell_key)
+    end
+  end
+
+  # A claim now would take the lease the drain is releasing, and the node would shut
+  # down holding it. Opening a cell is refused by the manager on its own.
+  defp refuse_while_sealed(_cell_key, :read), do: :ok
+
+  defp refuse_while_sealed(cell_key, :mutate),
+    do: raise(AshCell.CellUnavailableError, cell_key: cell_key, reason: :draining)
+
+  defp claim!(tenant, cell_key) do
+    case AshCell.claim_unless_held(tenant) do
+      {:ok, _lease} ->
+        :ok
+
+      {:error, {:held_by, owner}} ->
+        raise AshCell.CellHeldElsewhereError, cell_key: cell_key, owner: owner
+
+      {:error, reason} ->
+        raise AshCell.CellUnavailableError, cell_key: cell_key, reason: {:claim, reason}
     end
   end
 end
