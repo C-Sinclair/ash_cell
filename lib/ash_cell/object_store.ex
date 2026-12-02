@@ -204,8 +204,12 @@ defmodule AshCell.ObjectStore do
     # canonical request SigV4 signs. Interpolating them into the URL string
     # produces a valid-looking request that the server rejects with 403.
     Req.new(
-      [method: :get, url: "#{store.endpoint}/#{store.bucket}", params: params] ++
-        store.req_options
+      [
+        method: :get,
+        url: "#{store.endpoint}/#{store.bucket}",
+        params: params,
+        decode_body: false
+      ] ++ store.req_options
     )
     |> sign(store)
     |> Req.request()
@@ -222,8 +226,9 @@ defmodule AshCell.ObjectStore do
   end
 
   defp request(store, method, key, opts \\ []) do
+    # Objects are opaque bytes. A store may label a lease JSON, and Req would decode it.
     Req.new(
-      [method: method, url: "#{store.endpoint}/#{store.bucket}/#{key}"] ++
+      [method: method, url: "#{store.endpoint}/#{store.bucket}/#{key}", decode_body: false] ++
         Keyword.take(opts, [:body, :headers]) ++ store.req_options
     )
     |> sign(store)

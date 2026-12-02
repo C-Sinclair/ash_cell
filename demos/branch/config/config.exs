@@ -31,7 +31,6 @@ config :logger, :console,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
-
 config :branch, Branch.CellRepo,
   # Every cell is an instance of this module started with its own database path,
   # so there is nothing to configure per channel here. pool_size stays at 1: the

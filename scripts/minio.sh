@@ -67,18 +67,26 @@ wait_for_store
 
 # The buckets have to exist before the first conditional write. Creating one that
 # already exists answers 409, so this runs on every start rather than only the first.
-for bucket in "${BUCKET}" "${EU_BUCKET}"; do
-  status=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
-    --aws-sigv4 "aws:amz:${REGION}:s3" --user "${ACCESS_KEY}:${SECRET_KEY}" \
-    "${ENDPOINT}/${bucket}")
+# RustFS answers 503 for a moment after it starts listening, so a 503 is retried.
+create_bucket() {
+  local status
+  for _ in $(seq 1 30); do
+    status=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+      --aws-sigv4 "aws:amz:${REGION}:s3" --user "${ACCESS_KEY}:${SECRET_KEY}" \
+      "${ENDPOINT}/${1}")
 
-  case "${status}" in
-    200 | 409) ;;
-    *)
-      echo "creating bucket ${bucket} answered ${status}" >&2
-      exit 1
-      ;;
-  esac
-done
+    case "${status}" in
+      200 | 409) return 0 ;;
+      503) sleep 1 ;;
+      *) break ;;
+    esac
+  done
+
+  echo "creating bucket ${1} answered ${status}" >&2
+  return 1
+}
+
+create_bucket "${BUCKET}"
+create_bucket "${EU_BUCKET}"
 
 echo "buckets ${BUCKET} and ${EU_BUCKET} ready"

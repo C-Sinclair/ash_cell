@@ -89,7 +89,7 @@ jobs:
 
   durability:
     name: Durability (ADR-20)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
 
     # The two things ADR-20 says it cannot be decided without: what `synchronous` costs
     # on Linux, and a power-loss test that can fail. Killing a process proves nothing
@@ -117,8 +117,12 @@ jobs:
       - name: Install dm-log-writes, replay-log and sqlite3
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq sqlite3 "linux-modules-extra-$(uname -r)"
-          sudo modprobe dm-log-writes
+          sudo apt-get install -yq sqlite3
+          # Some runner kernels build dm-log-writes in, and some have no modules-extra package.
+          sudo modprobe dm-log-writes || {
+            sudo apt-get install -yq "linux-modules-extra-$(uname -r)"
+            sudo modprobe dm-log-writes
+          }
           git clone https://github.com/josefbacik/log-writes /tmp/log-writes
           git -C /tmp/log-writes checkout 7b70d8a6863c5de30933d42a7672d35d01d2dc6c
           make -C /tmp/log-writes
