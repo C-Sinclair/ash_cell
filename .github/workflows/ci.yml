@@ -32,16 +32,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
 
-      - name: Install MinIO
+      # MinIO stopped publishing binaries and images, so CI runs RustFS in its place.
+      - name: Install RustFS
         run: |
-          curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          curl -fsSL -o /usr/local/bin/mc https://dl.min.io/client/mc/release/linux-amd64/mc
-          chmod +x /usr/local/bin/minio /usr/local/bin/mc
+          curl -fsSL -o /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/1.0.7/rustfs-linux-x86_64-gnu-v1.0.7.zip
+          unzip -q -o /tmp/rustfs.zip -d /tmp/rustfs
+          sudo install "$(find /tmp/rustfs -type f -name rustfs | head -1)" /usr/local/bin/rustfs
 
       # Seventeen tests fail without a reachable object store, deliberately: they
       # test conditional-write semantics, and a mock would only confirm our own
       # reading of them. So the store comes up before the suite, not per test.
-      - name: Start MinIO
+      - name: Start the object store
         run: scripts/minio.sh
 
       - run: mix deps.get
@@ -88,7 +89,7 @@ jobs:
 
   durability:
     name: Durability (ADR-20)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     # The two things ADR-20 says it cannot be decided without: what `synchronous` costs
     # on Linux, and a power-loss test that can fail. Killing a process proves nothing
@@ -476,13 +477,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-demo-region-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
 
-      - name: Install MinIO
+      # MinIO stopped publishing binaries and images, so CI runs RustFS in its place.
+      - name: Install RustFS
         run: |
-          curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          curl -fsSL -o /usr/local/bin/mc https://dl.min.io/client/mc/release/linux-amd64/mc
-          chmod +x /usr/local/bin/minio /usr/local/bin/mc
+          curl -fsSL -o /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/1.0.7/rustfs-linux-x86_64-gnu-v1.0.7.zip
+          unzip -q -o /tmp/rustfs.zip -d /tmp/rustfs
+          sudo install "$(find /tmp/rustfs -type f -name rustfs | head -1)" /usr/local/bin/rustfs
 
-      - name: Start MinIO
+      - name: Start the object store
         working-directory: ash_cell
         run: scripts/minio.sh
 
@@ -546,15 +548,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlcipher-dev
 
-      - name: Install MinIO
+      # MinIO stopped publishing binaries and images, so CI runs RustFS in its place.
+      - name: Install RustFS
         run: |
-          curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          curl -fsSL -o /usr/local/bin/mc https://dl.min.io/client/mc/release/linux-amd64/mc
-          chmod +x /usr/local/bin/minio /usr/local/bin/mc
+          curl -fsSL -o /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/1.0.7/rustfs-linux-x86_64-gnu-v1.0.7.zip
+          unzip -q -o /tmp/rustfs.zip -d /tmp/rustfs
+          sudo install "$(find /tmp/rustfs -type f -name rustfs | head -1)" /usr/local/bin/rustfs
 
       # The demo's test config defaults to the same endpoint, bucket, and credentials as the
       # library's, so the library's script is what brings the store up here too.
-      - name: Start MinIO
+      - name: Start the object store
         working-directory: ash_cell
         run: scripts/minio.sh
 
@@ -787,13 +790,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlcipher-dev
 
-      - name: Install MinIO
+      # MinIO stopped publishing binaries and images, so CI runs RustFS in its place.
+      - name: Install RustFS
         run: |
-          curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          curl -fsSL -o /usr/local/bin/mc https://dl.min.io/client/mc/release/linux-amd64/mc
-          chmod +x /usr/local/bin/minio /usr/local/bin/mc
+          curl -fsSL -o /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/1.0.7/rustfs-linux-x86_64-gnu-v1.0.7.zip
+          unzip -q -o /tmp/rustfs.zip -d /tmp/rustfs
+          sudo install "$(find /tmp/rustfs -type f -name rustfs | head -1)" /usr/local/bin/rustfs
 
-      - name: Start MinIO
+      - name: Start the object store
         working-directory: ash_cell
         run: ASHCELL_S3_BUCKET=ashcell-branch-test scripts/minio.sh
 
@@ -856,13 +860,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlcipher-dev
 
-      - name: Install MinIO
+      # MinIO stopped publishing binaries and images, so CI runs RustFS in its place.
+      - name: Install RustFS
         run: |
-          curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          curl -fsSL -o /usr/local/bin/mc https://dl.min.io/client/mc/release/linux-amd64/mc
-          chmod +x /usr/local/bin/minio /usr/local/bin/mc
+          curl -fsSL -o /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/1.0.7/rustfs-linux-x86_64-gnu-v1.0.7.zip
+          unzip -q -o /tmp/rustfs.zip -d /tmp/rustfs
+          sudo install "$(find /tmp/rustfs -type f -name rustfs | head -1)" /usr/local/bin/rustfs
 
-      - name: Start MinIO
+      - name: Start the object store
         working-directory: ash_cell
         run: scripts/minio.sh
 
